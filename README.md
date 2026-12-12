@@ -12,7 +12,7 @@ Checksums catch accidental changes. They are not cryptographic hashes.
 
 ```toml
 [dependencies]
-"github.com/Allianaab2m/crc-emela" = "v0.1.0"
+"github.com/Allianaab2m/crc-emela" = "v0.1.0" # x-release-please-version
 ```
 
 The root module is `Crc`.
@@ -69,6 +69,10 @@ emela test                 # js
 emela test --target native
 emela test --target wasm   # needs wasmtime
 ```
+
+## Releasing
+
+Commits follow Conventional Commits. Every push to main updates a release PR (release-please); merging it bumps `Pome.toml`, tags `vX.Y.Z` and publishes a GitHub Release. In 0.x, `feat!:` and `fix!:` bump the minor version, and `feat:` and `fix:` the patch version.
 
 ## License
 
