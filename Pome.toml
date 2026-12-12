@@ -1,0 +1,6 @@
+[pome]
+name = "github.com/Allianaab2m/crc-emela"
+version = "0.1.0"
+emela = "0.29.0"
+module = "Crc"
+license = "MIT"

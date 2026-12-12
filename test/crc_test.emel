@@ -1,0 +1,157 @@
+# Check values of the three checksums, and streaming against one-shot.
+
+import Lib.{Adler32, Algorithm, Crc32, Crc32c}
+import Std.Bytes.{Bytes}
+
+const FOX: String = "The quick brown fox jumps over the lazy dog"
+
+fn bytes(xs: List[Int]) -> Bytes {
+  Bytes.from_list(xs) |> Option.or(Bytes.empty())
+}
+
+fn hex(algorithm: Algorithm, s: String) -> String {
+  Lib.checksum(algorithm, Bytes.encode_utf8(s)) |> Lib.to_hex
+}
+
+# 1 KiB of varied bytes, repeated `count` times.
+fn big(count: Int) -> Bytes {
+  chunk = bytes(List.range(0, 1024) |> List.map(|i| (i * 31 + 7) % 256))
+  Bytes.concat(List.range(0, count) |> List.map(|_| chunk))
+}
+
+# Feeds `data` in pieces of `size` bytes.
+fn in_chunks(algorithm: Algorithm, data: Bytes, size: Int) -> Int {
+  feed(Lib.new(algorithm), data, 0, size) |> Lib.finish
+}
+
+fn feed(h: Lib.Hasher, data: Bytes, from: Int, size: Int) -> Lib.Hasher {
+  if from >= Bytes.size(data) {
+    h
+  } else {
+    feed(Lib.update(h, Bytes.slice(data, from, from + size)), data, from + size, size)
+  }
+}
+
+# ---- CRC-32 ----
+
+@test
+fn crc32_check_value() {
+  assert Lib.to_hex(Lib.crc32_string("123456789")) == "cbf43926"
+}
+
+@test
+fn crc32_vectors() {
+  assert Lib.crc32_string("") == 0
+  assert hex(Crc32, "a") == "e8b7be43"
+  assert hex(Crc32, "abc") == "352441c2"
+  assert hex(Crc32, FOX) == "414fa339"
+}
+
+# ---- CRC-32C ----
+
+@test
+fn crc32c_check_value() {
+  assert Lib.to_hex(Lib.crc32c_string("123456789")) == "e3069283"
+}
+
+@test
+fn crc32c_vectors_of_rfc_3720() {
+  assert Lib.crc32c_string("") == 0
+  assert Lib.to_hex(Lib.crc32c(bytes(List.range(0, 32) |> List.map(|_| 0)))) == "8a9136aa"
+  assert Lib.to_hex(Lib.crc32c(bytes(List.range(0, 32) |> List.map(|_| 255)))) == "62a8ab43"
+  assert Lib.to_hex(Lib.crc32c(bytes(List.range(0, 32)))) == "46dd794e"
+}
+
+# ---- Adler-32 ----
+
+@test
+fn adler32_check_value() {
+  assert Lib.to_hex(Lib.adler32_string("Wikipedia")) == "11e60398"
+}
+
+@test
+fn adler32_vectors() {
+  assert Lib.adler32_string("") == 1
+  assert hex(Adler32, "a") == "00620062"
+  assert hex(Adler32, "abc") == "024d0127"
+  assert hex(Adler32, FOX) == "5bdc0fda"
+}
+
+@test
+fn adler32_wraps_both_sums() {
+  # 5552 bytes of 255 is the longest run zlib sums before reducing; go past it
+  data = bytes(List.range(0, 6000) |> List.map(|_| 255))
+  a = (1 + 6000 * 255) % 65521
+  # b = 6000 * 1 + 255 * (1 + 2 + ... + 6000), reduced before it overflows Int
+  b = (6000 + 255 * (6000 * 6001 / 2 % 65521)) % 65521
+  assert Lib.adler32(data) == Int.bit_or(Int.shift_left(b, 16), a)
+}
+
+# ---- strings ----
+
+@test
+fn strings_are_utf8() {
+  assert Lib.crc32_string("あ") == Lib.crc32(bytes([0xE3, 0x81, 0x82]))
+  assert Lib.crc32c_string("é") == Lib.crc32c(bytes([0xC3, 0xA9]))
+  assert Lib.adler32_string("👍") == Lib.adler32(bytes([0xF0, 0x9F, 0x91, 0x8D]))
+}
+
+# ---- streaming ----
+
+@test
+fn streaming_matches_one_shot() {
+  data = big(4)
+  [Crc32, Crc32c, Adler32]
+    |> List.each(|algorithm| {
+      whole = Lib.checksum(algorithm, data)
+      [1, 7, 1000, 4096, 10000]
+        |> List.each(|size| assert in_chunks(algorithm, data, size) == whole)
+    })
+}
+
+@test
+fn update_string_matches_one_shot() {
+  h = Lib.new(Crc32) |> Lib.update_string("1234") |> Lib.update_string("56789")
+  assert Lib.to_hex(Lib.finish(h)) == "cbf43926"
+  assert Lib.algorithm(h) == Crc32
+}
+
+@test
+fn finish_does_not_end_the_hasher() {
+  h = Lib.new(Adler32) |> Lib.update_string("Wiki")
+  _ = Lib.finish(h)
+  assert Lib.to_hex(Lib.finish(Lib.update_string(h, "pedia"))) == "11e60398"
+}
+
+@test
+fn empty_updates_change_nothing() {
+  h = Lib.new(Crc32c) |> Lib.update(Bytes.empty()) |> Lib.update_string("123456789")
+  assert Lib.to_hex(Lib.finish(Lib.update(h, Bytes.empty()))) == "e3069283"
+}
+
+@test
+fn one_mebibyte() {
+  data = big(1024)
+  assert Bytes.size(data) == 1048576
+  assert in_chunks(Crc32, data, 65536) == Lib.crc32(data)
+  assert in_chunks(Crc32c, data, 65536) == Lib.crc32c(data)
+  assert in_chunks(Adler32, data, 65536) == Lib.adler32(data)
+}
+
+# ---- formatting ----
+
+@test
+fn to_hex_pads_and_reads_unsigned() {
+  assert Lib.to_hex(0) == "00000000"
+  assert Lib.to_hex(255) == "000000ff"
+  assert Lib.to_hex(-1) == "ffffffff"
+  assert Lib.to_hex(Int.shift_left(1, 31)) == "80000000"
+}
+
+@test
+fn to_unsigned_string_reads_unsigned() {
+  assert Lib.to_unsigned_string(0) == "0"
+  assert Lib.to_unsigned_string(2147483647) == "2147483647"
+  assert Lib.to_unsigned_string(-1) == "4294967295"
+  assert Lib.to_unsigned_string(Lib.crc32_string("123456789")) == "3421780262"
+}

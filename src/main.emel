@@ -1,0 +1,19 @@
+# The example of the README: `emela run`. Inside the package the root module is `Lib`.
+import Lib.{Crc32}
+import Std.Bytes.{Bytes}
+import Std.Console.{Console, SystemConsole}
+
+fn main() {
+  with SystemConsole {
+    console <- Console
+    console.print_line(Lib.to_hex(Lib.crc32_string("123456789")))
+    console.print_line(Lib.to_hex(Lib.crc32c_string("123456789")))
+    console.print_line(Lib.to_hex(Lib.adler32_string("Wikipedia")))
+
+    streamed = Lib.new(Crc32)
+      |> Lib.update(Bytes.encode_utf8("1234"))
+      |> Lib.update(Bytes.encode_utf8("56789"))
+      |> Lib.finish
+    console.print_line(Lib.to_unsigned_string(streamed))
+  }
+}

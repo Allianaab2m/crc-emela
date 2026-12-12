@@ -1,0 +1,195 @@
+# CRC-32, CRC-32C and Adler-32 checksums of bytes and strings.
+#
+# ```emela
+# import Crc.{Crc32}
+#
+# Crc.crc32_string("123456789") |> Crc.to_hex    # "cbf43926"
+# Crc.crc32c_string("123456789") |> Crc.to_hex   # "e3069283"
+# Crc.adler32_string("Wikipedia") |> Crc.to_hex  # "11e60398"
+#
+# # Feed large data in chunks
+# Crc.new(Crc32) |> Crc.update(chunk1) |> Crc.update(chunk2) |> Crc.finish
+# ```
+#
+# A checksum is an `Int`, which has 32 bits: a checksum of 2^31 or more is negative. Compare
+# checksums as Ints, and use `to_hex` or `to_unsigned_string` to show them.
+#
+# Checksums detect accidental changes. They are not cryptographic: anyone can make data with
+# a given checksum.
+
+import Std.Array.{Array}
+import Std.Bytes.{Bytes}
+
+## Which checksum to compute.
+##
+## - `Crc32`: CRC-32 of IEEE 802.3, as in zlib, gzip, PNG and ZIP (reflected polynomial
+##   0xEDB88320)
+## - `Crc32c`: CRC-32C (Castagnoli), as in iSCSI, ext4 and SCTP (reflected polynomial
+##   0x82F63B78)
+## - `Adler32`: Adler-32, as in the zlib stream format
+pub enum Algorithm {
+  Crc32
+  Crc32c
+  Adler32
+} derive Eq, Show
+
+## A checksum in progress. Feed it bytes with `update` and read it with `finish`.
+pub opaque type Hasher(kind: Algorithm, register: Int)
+
+const ADLER_MODULUS: Int = 65521
+
+const CRC32_TABLE: Array[Int] = table(Int.bit_or(Int.shift_left(0xEDB8, 16), 0x8320))
+
+const CRC32C_TABLE: Array[Int] = table(Int.bit_or(Int.shift_left(0x82F6, 16), 0x3B78))
+
+# ---- one-shot ----
+
+## The checksum of `data`.
+pub fn checksum(algorithm: Algorithm, data: Bytes) -> Int {
+  new(algorithm) |> update(data) |> finish
+}
+
+## The CRC-32 of `data`.
+pub fn crc32(data: Bytes) -> Int {
+  checksum(Crc32, data)
+}
+
+## The CRC-32 of the UTF-8 encoding of `s`.
+pub fn crc32_string(s: String) -> Int {
+  crc32(Bytes.encode_utf8(s))
+}
+
+## The CRC-32C of `data`.
+pub fn crc32c(data: Bytes) -> Int {
+  checksum(Crc32c, data)
+}
+
+## The CRC-32C of the UTF-8 encoding of `s`.
+pub fn crc32c_string(s: String) -> Int {
+  crc32c(Bytes.encode_utf8(s))
+}
+
+## The Adler-32 of `data`.
+pub fn adler32(data: Bytes) -> Int {
+  checksum(Adler32, data)
+}
+
+## The Adler-32 of the UTF-8 encoding of `s`.
+pub fn adler32_string(s: String) -> Int {
+  adler32(Bytes.encode_utf8(s))
+}
+
+# ---- streaming ----
+
+## A hasher that has seen no bytes yet.
+pub fn new(algorithm: Algorithm) -> Hasher {
+  algorithm match {
+    Adler32 -> Hasher(kind: algorithm, register: 1)
+    _       -> Hasher(kind: algorithm, register: -1)
+  }
+}
+
+## The hasher after the bytes of `data`. Feeding data in several chunks gives the same
+## checksum as feeding it all at once.
+pub fn update(h: Hasher, data: Bytes) -> Hasher {
+  register = h.kind match {
+    Crc32  -> crc_bytes(CRC32_TABLE, data, 0, Bytes.size(data), h.register)
+    Crc32c -> crc_bytes(CRC32C_TABLE, data, 0, Bytes.size(data), h.register)
+    Adler32 -> {
+      a = Int.bit_and(h.register, 0xFFFF)
+      b = Int.shift_right_unsigned(h.register, 16)
+      adler_bytes(data, 0, Bytes.size(data), a, b)
+    }
+  }
+  Hasher(register:, ..h)
+}
+
+## The hasher after the UTF-8 encoding of `s`.
+pub fn update_string(h: Hasher, s: String) -> Hasher {
+  update(h, Bytes.encode_utf8(s))
+}
+
+## The checksum of all the bytes fed so far. The hasher can still be updated afterwards.
+pub fn finish(h: Hasher) -> Int {
+  h.kind match {
+    Adler32 -> h.register
+    _       -> Int.bit_not(h.register)
+  }
+}
+
+## The algorithm of the hasher.
+pub fn algorithm(h: Hasher) -> Algorithm {
+  h.kind
+}
+
+# ---- formatting ----
+
+## The checksum as 8 lowercase hexadecimal digits, read as unsigned (`"cbf43926"`).
+pub fn to_hex(checksum: Int) -> String {
+  List.range(0, 8)
+    |> List.map(|i| {
+      nibble = Int.bit_and(Int.shift_right_unsigned(checksum, 28 - i * 4), 15)
+      String.from_code_point(if nibble < 10 { 48 + nibble } else { 87 + nibble })
+        |> Option.or("")
+    })
+    |> List.join("")
+}
+
+## The checksum in decimal, read as unsigned (0 to 4294967295).
+pub fn to_unsigned_string(checksum: Int) -> String {
+  wide = Int64.from_int(checksum)
+  Int64.to_string(if wide < 0 { wide + 4294967296 } else { wide })
+}
+
+# ---- internals ----
+
+# The 256 entries of a byte-at-a-time table for a reflected CRC with polynomial `poly`.
+fn table(poly: Int) -> Array[Int] {
+  List.range(0, 256) |> List.map(|n| table_entry(poly, n, 8)) |> Array.from_list
+}
+
+fn table_entry(poly: Int, c: Int, rounds: Int) -> Int {
+  if rounds == 0 {
+    c
+  } else {
+    shifted = Int.shift_right_unsigned(c, 1)
+    next = if Int.bit_and(c, 1) == 1 { Int.bit_xor(poly, shifted) } else { shifted }
+    table_entry(poly, next, rounds - 1)
+  }
+}
+
+fn crc_bytes(t: Array[Int], data: Bytes, i: Int, size: Int, crc: Int) -> Int {
+  if i >= size {
+    crc
+  } else {
+    index = Int.bit_and(Int.bit_xor(crc, byte_at(data, i)), 0xFF)
+    next = Int.bit_xor(entry(t, index), Int.shift_right_unsigned(crc, 8))
+    crc_bytes(t, data, i + 1, size, next)
+  }
+}
+
+fn adler_bytes(data: Bytes, i: Int, size: Int, a: Int, b: Int) -> Int {
+  if i >= size {
+    Int.bit_or(Int.shift_left(b, 16), a)
+  } else {
+    a2 = (a + byte_at(data, i)) % ADLER_MODULUS
+    adler_bytes(data, i + 1, size, a2, (b + a2) % ADLER_MODULUS)
+  }
+}
+
+fn byte_at(data: Bytes, i: Int) -> Int {
+  Bytes.get(data, i) |> Option.or(0)
+}
+
+fn entry(t: Array[Int], i: Int) -> Int {
+  Array.get(t, i) |> Option.or(0)
+}
+
+@test
+fn tables_match_zlib() {
+  assert entry(CRC32_TABLE, 0) == 0
+  assert to_hex(entry(CRC32_TABLE, 1)) == "77073096"
+  assert to_hex(entry(CRC32_TABLE, 255)) == "2d02ef8d"
+  assert to_hex(entry(CRC32C_TABLE, 1)) == "f26b8303"
+  assert to_hex(entry(CRC32C_TABLE, 255)) == "ad7d5351"
+}
